@@ -1429,7 +1429,8 @@ pub struct ScanInput {
     #[cfg(feature = "enterprise")]
     pub(crate) remote_read: Option<Arc<RemoteReadContext>>,
     #[cfg(feature = "enterprise")]
-    extension_ranges: Vec<ExtensionRange>,
+    /// Some even when the extension provider returns only SSTs.
+    extension_ranges: Option<Vec<ExtensionRange>>,
 }
 
 /// Cached output of scan request analysis: the optional range-cache fingerprint
@@ -1461,7 +1462,7 @@ impl ScanInput {
         memtables: Vec<MemRangeBuilder>,
     ) -> Option<Self> {
         #[cfg(feature = "enterprise")]
-        if !self.extension_ranges.is_empty() {
+        if !self.extension_ranges().is_empty() {
             return None;
         }
         Some(Self {
@@ -1507,7 +1508,7 @@ impl ScanInput {
             #[cfg(feature = "enterprise")]
             remote_read: self.remote_read.clone(),
             #[cfg(feature = "enterprise")]
-            extension_ranges: Vec::new(),
+            extension_ranges: self.extension_ranges.as_ref().map(|_| Vec::new()),
         })
     }
 
@@ -1561,7 +1562,7 @@ impl ScanInput {
                 #[cfg(feature = "enterprise")]
                 remote_read: None,
                 #[cfg(feature = "enterprise")]
-                extension_ranges: Vec::new(),
+                extension_ranges: None,
             },
             read_policy: ScanReadPolicy::Default,
         }
@@ -1957,7 +1958,7 @@ impl ScanInputBuilder {
     #[cfg(feature = "enterprise")]
     #[must_use]
     pub(crate) fn with_extension_ranges(mut self, extension_ranges: Vec<ExtensionRange>) -> Self {
-        self.input.extension_ranges = extension_ranges;
+        self.input.extension_ranges = Some(extension_ranges);
         self
     }
 }
@@ -1976,7 +1977,7 @@ impl ScanInput {
 
     #[cfg(feature = "enterprise")]
     pub(crate) fn has_flat_extension_ranges(&self) -> bool {
-        self.extension_ranges
+        self.extension_ranges()
             .iter()
             .any(|range| matches!(range, ExtensionRange::Flat(_)))
     }
@@ -2343,7 +2344,7 @@ impl ScanInput {
     /// Whether this read path preserves the ordinary row visibility semantics.
     pub(crate) fn allows_exact_row_count(&self) -> bool {
         #[cfg(feature = "enterprise")]
-        if !self.extension_ranges.is_empty() {
+        if !self.extension_ranges().is_empty() {
             return false;
         }
         self.row_preserving_request
@@ -2436,7 +2437,7 @@ impl ScanInput {
             .try_fold(0usize, usize::checked_add)?;
         #[cfg(feature = "enterprise")]
         let rows = self
-            .extension_ranges
+            .extension_ranges()
             .iter()
             .try_fold(rows, |total, range| {
                 total.checked_add(usize::try_from(range.info().num_rows()).ok()?)
@@ -2481,14 +2482,18 @@ impl ScanInput {
 
 #[cfg(feature = "enterprise")]
 impl ScanInput {
+    pub(crate) fn has_extension_provider(&self) -> bool {
+        self.extension_ranges.is_some()
+    }
+
     pub(crate) fn extension_ranges(&self) -> &[ExtensionRange] {
-        &self.extension_ranges
+        self.extension_ranges.as_deref().unwrap_or_default()
     }
 
     /// Looks up an extension range by its index across all sources.
     pub(crate) fn extension_range(&self, index: usize) -> Option<&ExtensionRange> {
         let offset = index.checked_sub(self.num_memtables() + self.num_files())?;
-        self.extension_ranges.get(offset)
+        self.extension_ranges().get(offset)
     }
 }
 
@@ -2794,7 +2799,7 @@ impl StreamContext {
         let unknown = || vec![TimeRangeRows::Unknown; ranges.len()];
         let input = &self.input;
         #[cfg(feature = "enterprise")]
-        if !input.extension_ranges.is_empty() {
+        if !input.extension_ranges().is_empty() {
             return unknown();
         }
         // A snapshot bound hides rows of files that keep their source sequences, and two
@@ -3177,7 +3182,7 @@ impl StreamContext {
         #[cfg(feature = "enterprise")]
         impl InputWrapper<'_> {
             fn format_extension_ranges(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                if self.input.extension_ranges.is_empty() {
+                if self.input.extension_ranges().is_empty() {
                     return Ok(());
                 }
 
